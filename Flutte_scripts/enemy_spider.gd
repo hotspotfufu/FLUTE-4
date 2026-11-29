@@ -5,6 +5,20 @@ extends "flutte_enemy_base.gd"
 
 enum S { PATROL, CHASE, CROUCH, LEAP, RECOVER, HURT, DEFEAT }
 
+## the approved soft-style 3D spider (6 animations); the 2D pictures are the fallback
+const MODEL := "res://enemies/spider/Spider_soft_style_rigged.glb"
+const MODEL_MAP := {
+	"idle": ["Idle", 0.0, -1.0, 1.0, true],
+	"walk": ["Walk", 0.0, -1.0, 1.3, true],
+	"run": ["Run", 0.0, -1.0, 1.0, true],
+	"crouch": ["Attack", 0.0, 0.32, 1.0, false],     # rears up
+	"leap": ["Attack", 0.32, 0.6, 1.0, false],       # lunges
+	"land": ["Attack", 0.6, 0.9, 1.0, false],
+	"hurt": ["Hurt", 0.0, -1.0, 1.0, false],
+	"defeat": ["Defeat", 0.0, -1.0, 1.0, false],
+}
+var _model: Node3D = null
+
 @export var patrol_range := 1.4
 @export var walk_speed := 1.3
 @export var run_speed := 2.8
@@ -46,6 +60,14 @@ func _ready() -> void:
 	add_anim("hurt", [15, 16, 17], 10.0, false)
 	add_anim("defeat", [18, 19, 20, 21], 6.0, false)
 	play("walk")
+	var m: Node3D = load(_dir + "/enemy_model3d.gd").new()
+	add_child(m)
+	m.call("setup", MODEL, 0.78, MODEL_MAP, 0.665)
+	if bool(m.get("ok")):
+		_model = m
+		_sprite.visible = false
+	else:
+		m.queue_free()
 
 
 func _physics_process(delta: float) -> void:
@@ -128,6 +150,8 @@ func _physics_process(delta: float) -> void:
 	tick_anim(delta)
 	if _s == S.DEFEAT and _t > 1.1:
 		_sprite.modulate.a = maxf(0.0, 1.0 - (_t - 1.1) * 2.5)
+	if _model:
+		_model.call("update", delta, _anim, facing, _sprite.modulate, dead)
 
 
 func _go(s: S) -> void:

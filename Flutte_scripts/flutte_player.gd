@@ -65,6 +65,10 @@ signal rockets_changed(count: int)
 @export var water_sink_speed := 3.0
 @export var water_jump_velocity := 7.0
 @export var swim_velocity := 5.6
+## height of the water's surface (pond levels). Near the surface a jump leaps out of the water.
+@export var water_surface := INF
+const WATER_EXIT_DEPTH := 1.6     # feet this close under the surface = head is out, so he can jump out
+const STOMP_DAMAGE := 2           # landing on an enemy's head (most enemies: 1 stomp)
 
 # --- art layout (pixels in panda_side.png; the art faces left) ---
 const PX := 0.0024602                 # same pixel size as the level's panda reference
@@ -190,6 +194,7 @@ var _shadow: MeshInstance3D
 var _land_t := -1.0
 var _model: Node3D = null      # 3D Flutte (flutte_model.gd); null = the old 2D cut-out
 var _ko_t := 0.0               # knocked out: lies on the ground for a moment
+var _stomping := false         # true while a stomp is being dealt (ninjas can't block it)
 
 
 func _ready() -> void:
@@ -407,9 +412,15 @@ func _physics_process(delta: float) -> void:
 		_squash = Vector2(0.86, 1.16)
 		if _model:
 			_model.call("on_jump")
-	elif not beaming and Input.is_action_just_pressed("flutte_jump") and not on_floor and _coyote <= 0.0 and (_air_jumps_left > 0 or water_mode):
+	elif not beaming and Input.is_action_just_pressed("flutte_jump") and not on_floor and _coyote <= 0.0 and (_air_jumps_left > 0 or water_mode or _near_surface()):
 		_jump_buf = 0.0
-		if water_mode:
+		if _near_surface():
+			# head is above the water: a full jump straight out
+			velocity.y = jump_velocity
+			_squash = Vector2(0.86, 1.16)
+			if _model:
+				_model.call("on_jump")
+		elif water_mode:
 			# swim stroke: as many as you like
 			velocity.y = swim_velocity
 			_squash = Vector2(0.88, 1.14)
@@ -499,8 +510,10 @@ func _update_one_way() -> void:
 			_passing[id] = true
 
 
-## Opponents are solid. If Flutte lands on one's head he hops off the far side
-## instead of standing there, so he can only beat them or jump over them.
+## Opponents are solid. Landing on one's head is a STOMP (Kirby style): the enemy
+## takes the hit and Flutte bounces up (hold JUMP to bounce higher). Walking into
+## one from the side is what hurts Flutte (their attacks do that).
+## Bosses and a snail rolling in its shell can't be stomped - Flutte just bounces off.
 func _bounce_off_enemies() -> void:
 	for i in get_slide_collision_count():
 		var c := get_slide_collision(i)
@@ -508,13 +521,37 @@ func _bounce_off_enemies() -> void:
 		if o == null or not o.is_in_group("enemies"):
 			continue
 		if c.get_normal().y > 0.5:
+			var proof := o.is_in_group("boss") or bool(o.get("dead"))
+			if not proof and o.has_method("stomp_proof"):
+				proof = bool(o.call("stomp_proof"))
+			if not proof and o.has_method("take_hit"):
+				_stomping = true
+				o.call("take_hit", STOMP_DAMAGE, self)
+				_stomping = false
+				_shake = maxf(_shake, 0.06)
+				_puff()
 			var side := signf(global_position.x - (o as Node3D).global_position.x)
 			if side == 0.0:
 				side = float(facing)
-			velocity = Vector3(side * 5.0, 6.5, 0)
-			_knock_t = 0.18
-			_squash = Vector2(0.85, 1.15)
+			var high := Input.is_action_pressed("flutte_jump")
+			velocity.y = jump_velocity * (0.95 if high else 0.72)
+			if proof:
+				velocity.x = side * 4.0          # slide off the side of things you can't stomp
+				_knock_t = 0.15
+			_invuln = maxf(_invuln, 0.25)
+			_air_jumps_left = air_jumps
+			_squash = Vector2(0.82, 1.18)
+			if _model:
+				_model.call("on_jump")
 			return
+
+
+## bobbing at the pond's surface (head out of the water): JUMP leaps right out
+func _near_surface() -> bool:
+	if water_surface == INF:
+		return false
+	var y := global_position.y
+	return y > water_surface - WATER_EXIT_DEPTH and y < water_surface + 0.5 and velocity.y < 6.0
 
 
 func respawn() -> void:

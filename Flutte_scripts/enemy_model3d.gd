@@ -31,7 +31,9 @@ var _t := 0.0
 
 
 ## extra: more 2D-name -> 3D-clip entries for this enemy (same layout as MAP)
-func setup(path: String, height: float, extra: Dictionary = {}) -> void:
+## y_offset: for models whose origin is their middle (the new soft-style enemies),
+## how far up (in model units) to lift them so their feet touch the ground
+func setup(path: String, height: float, extra: Dictionary = {}, y_offset: float = 0.0) -> void:
 	_map.merge(extra, true)
 	if not ResourceLoader.exists(path):
 		return
@@ -47,8 +49,13 @@ func setup(path: String, height: float, extra: Dictionary = {}) -> void:
 	for n in ["idle", "walk", "run"]:
 		if _ap.has_animation(n):
 			_ap.get_animation(n).loop_mode = Animation.LOOP_LINEAR
+	for key in _map:
+		var e: Array = _map[key]
+		if _ap.has_animation(str(e[0])):
+			_ap.get_animation(str(e[0])).loop_mode = Animation.LOOP_LINEAR if bool(e[4]) else Animation.LOOP_NONE
 	_scale = height          # the Higgsfield models are 1 m tall
 	_root.scale = Vector3.ONE * _scale
+	_root.position = Vector3(0, y_offset * _scale, 0)
 	_soft_materials(_root)
 	ok = true
 
@@ -70,6 +77,8 @@ func _soft_materials(n: Node) -> void:
 		if mi.mesh:
 			for s in mi.mesh.get_surface_count():
 				var src := mi.get_active_material(s)
+				if src != null and "outline" in src.resource_name.to_lower():
+					continue          # keep the soft-style models' thin outline as it is
 				var m := StandardMaterial3D.new()
 				if src is BaseMaterial3D:
 					m.albedo_texture = (src as BaseMaterial3D).albedo_texture
@@ -115,3 +124,10 @@ func update(delta: float, anim: String, facing: int, tint: Color, dead: bool) ->
 		m.albedo_color = Color(tint.r, tint.g, tint.b)
 	if tint.a < 1.0:
 		_root.scale = Vector3.ONE * _scale * maxf(0.01, tint.a)
+
+
+## play a named entry right now (even if it is already the current one)
+func restart(anim: String) -> void:
+	_cur = ""
+	if ok and _map.has(anim):
+		update(0.0, anim, 1, Color.WHITE, false)

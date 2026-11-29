@@ -6,10 +6,21 @@ extends "flutte_enemy_base.gd"
 ##   "patrol" - walks back and forth          "guard"  - holds his spot, blocks a lot
 ##   "ambush" - hides up in the bamboo and drops down when Flutte walks under him
 ## Ninjas are solid: Flutte can't walk through them, only beat them or jump over.
-## Defeated by 2 hits from the staff or tail spin, or 1 hit from the energy ball
-## or a firework rocket. No health bar.
+## Defeated by 2 hits from the staff or tail spin, 1 stomp, or 1 hit from the
+## energy ball or a firework rocket. No health bar.
+##
+## Kirby-style fairness:
+##   * only ONE ninja attacks at a time (the others wait their turn at a distance)
+##   * every slash is telegraphed: he raises his sword for a moment first
+##   * a 1.5-2.5 s rest after each attack
+##   * he guards his own patch: if Flutte runs past, he gives up and walks home
 
-enum S { PATROL, ALERT, CHASE, ATTACK, HURT, DEFEAT, BLOCK, HOP }
+enum S { PATROL, ALERT, CHASE, ATTACK, HURT, DEFEAT, BLOCK, HOP, WINDUP }
+
+const MAX_ATTACKERS := 1
+const LEASH := 5.0             # how far from home he'll chase before giving up
+const WINDUP_TIME := 0.45      # sword raised before the slash
+const TURN_GROUP := "ninja_attacking"
 
 var _model: Node3D = null      # 3D ninja body (enemy_model3d.gd), null = 2D sprite
 
@@ -31,6 +42,7 @@ var _alert: Label3D
 var _slash: MeshInstance3D
 var _waiting := false
 var _blocks_left := 2
+var _calm := 0.0               # after giving up a chase, ignores Flutte for a moment
 
 
 func _ready() -> void:
@@ -116,6 +128,7 @@ func _physics_process(delta: float) -> void:
 	apply_gravity(delta)
 	_t += delta
 	_cooldown -= delta
+	_calm -= delta
 
 	match _s:
 		S.PATROL:
@@ -133,7 +146,7 @@ func _physics_process(delta: float) -> void:
 				facing = -facing
 			elif is_on_floor() and not ground_ahead(0.5):
 				facing = -facing
-			if p and absf(dx) < sight and absf(dy) < 2.2:
+			if p and absf(dx) < sight and absf(dy) < 2.2 and _calm <= 0.0:
 				_go(S.ALERT)
 		S.ALERT:
 			velocity.x = 0.0
@@ -149,14 +162,30 @@ func _physics_process(delta: float) -> void:
 			play("walk")
 			facing = 1 if dx > 0.0 else -1
 			velocity.x = facing * chase_speed
+			var waiting := _cooldown > 0.0 or not _can_attack()
+			if waiting and absf(dx) < 2.2:
+				# not his turn yet: hold back a little and wait
+				velocity.x = -facing * walk_speed * 0.6 if absf(dx) < 1.6 else 0.0
+				play("idle")
 			if is_on_floor() and not ground_ahead(0.5) and absf(dy) < 0.5:
 				velocity.x = 0.0          # don't run off a ledge
 				play("idle")
-			if absf(dx) < attack_range and absf(dy) < 1.2 and _cooldown <= 0.0:
-				_go(S.ATTACK)
-			elif absf(dx) > sight * 1.6 or absf(dy) > 3.5:
-				home = global_position
+			var away_from_home := absf(global_position.x - home.x) > LEASH and signf(global_position.x - home.x) == float(facing)
+			if away_from_home:
+				velocity.x = 0.0
+			if absf(dx) < attack_range and absf(dy) < 1.2 and _cooldown <= 0.0 and _take_turn():
+				_go(S.WINDUP)
+			elif absf(dx) > sight * 1.6 or absf(dy) > 3.5 or (away_from_home and absf(dx) > attack_range + 1.0):
+				# Flutte got away: go back home and let him go
+				_calm = 2.0
 				_go(S.PATROL)
+		S.WINDUP:
+			# the warning: he stops and raises his sword before every slash
+			velocity.x = move_toward(velocity.x, 0.0, 30.0 * delta)
+			facing = 1 if dx > 0.0 else -1
+			play("block")
+			if _t > WINDUP_TIME:
+				_go(S.ATTACK)
 		S.ATTACK:
 			velocity.x = move_toward(velocity.x, 0.0, 30.0 * delta)
 			play("attack")
@@ -169,7 +198,7 @@ func _physics_process(delta: float) -> void:
 					if p.has_method("take_damage"):
 						p.call("take_damage", damage, self)
 			if _anim_done:
-				_cooldown = randf_range(0.8, 1.3)
+				_cooldown = randf_range(1.5, 2.5)
 				if randf() < 0.35 and is_on_floor():
 					# hop back out of reach after the slash
 					velocity = Vector3(-facing * 4.2, 4.6, 0)
@@ -208,8 +237,42 @@ func _go(s: S) -> void:
 	_s = s
 	_t = 0.0
 	_hit_done = false
+	if s != S.WINDUP and s != S.ATTACK:
+		_end_turn()
 	if s == S.ATTACK:
 		play("attack", true)
+	elif s == S.WINDUP:
+		play("block", true)
+		flash()
+
+
+## only MAX_ATTACKERS ninjas may be winding up / slashing at the same moment
+func _can_attack() -> bool:
+	if is_in_group(TURN_GROUP):
+		return true
+	var busy := 0
+	for n in get_tree().get_nodes_in_group(TURN_GROUP):
+		if not bool(n.get("dead")) and (n as Node).can_process():
+			busy += 1
+		else:
+			n.remove_from_group(TURN_GROUP)
+	return busy < MAX_ATTACKERS
+
+
+func _take_turn() -> bool:
+	if not _can_attack():
+		return false
+	add_to_group(TURN_GROUP)
+	return true
+
+
+func _end_turn() -> void:
+	if is_in_group(TURN_GROUP):
+		remove_from_group(TURN_GROUP)
+
+
+func _exit_tree() -> void:
+	_end_turn()
 
 
 ## Flutte's staff, tail spin, energy ball and fireworks all call this
@@ -217,7 +280,7 @@ func take_hit(amount: int, from: Node = null) -> void:
 	if dead or _waiting:
 		return
 	# sword block: only against the staff, only from the front, and not forever
-	var staff: bool = from != null and from.is_in_group("player") and float(from.get("_tail_t")) < 0.0
+	var staff: bool = from != null and from.is_in_group("player") and float(from.get("_tail_t")) < 0.0 and not bool(from.get("_stomping"))
 	if staff and _blocks_left > 0 and (_s == S.CHASE or _s == S.PATROL or _s == S.ALERT or _s == S.BLOCK) and is_on_floor():
 		var front: bool = signf((from as Node3D).global_position.x - global_position.x) == float(facing) or _s != S.PATROL
 		if front and randf() < block_chance:

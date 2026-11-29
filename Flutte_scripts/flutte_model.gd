@@ -12,6 +12,24 @@ extends Node3D
 ##   * a hat that bounces when he jumps and lands
 ##   * a bamboo staff that appears in his paw for each swing
 ## If the model can't be loaded, `ok` stays false and the game keeps the 2D Flutte.
+##
+## NEW: the approved soft-style Flutte (res://characters/flutte/Flutte_soft_style_rigged.glb)
+## is used when it is in the project. It has its own animations (Idle, Walk, Run,
+## Jump, Fall, Land, Swim, StaffAttack, Hurt, Defeat, Victory) and idle fidgets that
+## play now and then (every 5-10 s) while he stands still. The old flutte_3d.glb
+## is only the fallback.
+
+const NEW_MODEL := "res://characters/flutte/Flutte_soft_style_rigged.glb"
+const NEW_SCALE := 1.066          # 1.91 m model -> same 2.04 m height as before
+const NEW_FEET := 0.958           # the new model's origin is its middle; feet are this far below
+const FIDGETS := ["Idle_LookAround", "Idle_TailWag", "Idle_Stretch", "Idle_Bounce"]
+const FIDGET_MIN := 5.0
+const FIDGET_MAX := 10.0
+## game name -> clip in the new model
+const NEW_CLIPS := {
+	"idle": "Idle", "walk": "Walk", "run": "Run", "swim": "Swim", "victory": "Victory",
+	"jump": "Jump", "fall": "Fall", "land": "Land", "attack": "StaffAttack", "hurt": "Hurt", "ko": "Defeat",
+}
 
 const MODEL_FILE := "flutte_3d.glb"
 const MODEL_SCALE := 2.04         # 1 m model -> about the same height as 2D Flutte
@@ -56,8 +74,16 @@ var _hat_yv := 0.0
 var _hat_tilt := 0.0
 var _hat_tv := 0.0
 
+var _new := false            # true = the approved soft-style model
+var _body: Node3D            # new model: pivot at his feet (squash & stretch)
+var _mats: Array[StandardMaterial3D] = []
+var _idle_t := 0.0
+var _idle_next := 7.0
+
 
 func setup(dir: String) -> void:
+	if _setup_new():
+		return
 	var path := dir + "/" + MODEL_FILE
 	if not ResourceLoader.exists(path):
 		return
@@ -88,6 +114,74 @@ func setup(dir: String) -> void:
 	_yaw = deg_to_rad(FACE_YAW)
 	_loop("idle", 1.0)
 	ok = true
+
+
+func _setup_new() -> bool:
+	if not ResourceLoader.exists(NEW_MODEL):
+		return false
+	var res = load(NEW_MODEL)
+	if not (res is PackedScene):
+		return false
+	var inst := (res as PackedScene).instantiate() as Node3D
+	if inst == null:
+		return false
+	var ap := _find(inst, "AnimationPlayer") as AnimationPlayer
+	if ap == null or not ap.has_animation("Idle"):
+		inst.queue_free()
+		return false
+	_new = true
+	_body = Node3D.new()
+	_body.name = "Body"
+	add_child(_body)
+	_root = inst
+	_root.position = Vector3(0, NEW_FEET, 0)
+	_body.add_child(_root)
+	_ap = ap
+	_skel = _find(_root, "Skeleton3D") as Skeleton3D
+	for n in ["Idle", "Walk", "Run", "Swim", "Fall", "Victory"]:
+		if _ap.has_animation(n):
+			_ap.get_animation(n).loop_mode = Animation.LOOP_LINEAR
+	for n in FIDGETS + ["Jump", "Land", "StaffAttack", "TailAttack", "Hurt", "Defeat"]:
+		if _ap.has_animation(n):
+			_ap.get_animation(n).loop_mode = Animation.LOOP_NONE
+	_soft_new_materials(_root)
+	_body.scale = Vector3.ONE * NEW_SCALE
+	_yaw = deg_to_rad(FACE_YAW)
+	_loop("idle", 1.0)
+	_idle_next = randf_range(FIDGET_MIN, FIDGET_MAX)
+	ok = true
+	return true
+
+
+## keeps the model's own soft-style materials (and its thin outline), only makes
+## them matte with a gentle rim light, and remembers them for the red hit flash
+func _soft_new_materials(n: Node) -> void:
+	if n is MeshInstance3D:
+		var mi := n as MeshInstance3D
+		if mi.mesh:
+			for i in mi.mesh.get_surface_count():
+				var src := mi.get_active_material(i)
+				if src == null or "outline" in src.resource_name.to_lower():
+					continue
+				if src is StandardMaterial3D:
+					var m := (src as StandardMaterial3D).duplicate() as StandardMaterial3D
+					m.metallic = 0.0
+					m.roughness = 0.85
+					m.diffuse_mode = BaseMaterial3D.DIFFUSE_LAMBERT_WRAP
+					m.rim_enabled = true
+					m.rim = 0.3
+					m.rim_tint = 0.4
+					mi.set_surface_override_material(i, m)
+					_mats.append(m)
+	for c in n.get_children():
+		_soft_new_materials(c)
+
+
+## game animation name -> the clip to play in whichever model is loaded
+func _clip(n: String) -> String:
+	if _new:
+		return str(NEW_CLIPS.get(n, n))
+	return n
 
 
 func _find(n: Node, cls: String) -> Node:
@@ -163,7 +257,8 @@ func _make_staff() -> void:
 
 
 # ---------------------------------------------------------------- playback
-func _loop(n: String, speed: float) -> void:
+func _loop(anim_name: String, speed: float) -> void:
+	var n := _clip(anim_name)
 	if not _ap.has_animation(n):
 		return
 	if _cur != n or not _ap.is_playing():
@@ -175,14 +270,36 @@ func _loop(n: String, speed: float) -> void:
 
 func _section(sec: Array, lock: bool = true) -> void:
 	var n: String = sec[0]
+	var game_name := n
+	if _new:
+		sec = _new_section(n)
+		n = sec[0]
 	if not _ap.has_animation(n):
 		return
 	_ap.speed_scale = 1.0
 	_ap.play_section(n, float(sec[1]), float(sec[2]), 0.06, float(sec[3]))
 	_cur = n + "#"
 	if lock:
-		_once = n
+		_once = game_name
 		_once_left = (float(sec[2]) - float(sec[1])) / float(sec[3])
+
+
+## the same moments, in the new model's clips: [clip, start, end, speed]
+func _new_section(game_name: String) -> Array:
+	match game_name:
+		"jump":
+			return ["Jump", 0.15, 0.8, 1.6]
+		"attack":
+			return ["StaffAttack", 0.0, 0.7, 1.0]
+		"hurt":
+			return ["Hurt", 0.0, 0.45, 1.0]
+		"ko":
+			return ["Defeat", 0.0, 1.2, 1.0]
+		"land":
+			return ["Land", 0.0, 0.35, 1.4]
+	if _ap.has_animation(game_name):
+		return [game_name, 0.0, _ap.get_animation(game_name).length, 1.0]
+	return [game_name, 0.0, 0.1, 1.0]
 
 
 # ---------------------------------------------------------------- events from the player
@@ -229,11 +346,16 @@ func celebrate(on: bool) -> void:
 func set_tint(c: Color) -> void:
 	if _mat:
 		_mat.albedo_color = c
+	for m in _mats:
+		m.albedo_color = c
 
 
 # ---------------------------------------------------------------- every frame
 func update(delta: float, pl: CharacterBody3D, squash: Vector2, water: bool, spinning: bool, knocked_out: bool) -> void:
 	if not ok:
+		return
+	if _new:
+		_update_new(delta, pl, squash, water, knocked_out)
 		return
 	_time += delta
 	var on_floor := pl.is_on_floor()
@@ -295,6 +417,85 @@ func update(delta: float, pl: CharacterBody3D, squash: Vector2, water: bool, spi
 
 	_update_tail(delta, vy, spinning, speed)
 	_update_hat(delta, speed)
+
+
+func _update_new(delta: float, pl: CharacterBody3D, squash: Vector2, water: bool, knocked_out: bool) -> void:
+	_time += delta
+	var on_floor := pl.is_on_floor()
+	var vx := pl.velocity.x
+	var vy := pl.velocity.y
+	var speed := absf(vx)
+	var facing := int(pl.get("facing"))
+	var walk_speed := float(pl.get("walk_speed"))
+	var run_speed := float(pl.get("run_speed"))
+	var still := on_floor and speed <= 0.3 and not water and not _celebrate and not knocked_out
+
+	# a fidget stops the moment he moves
+	if _once == "fidget" and not still:
+		_once = ""
+		_once_left = 0.0
+		_cur = ""
+	if _once == "ko" and not knocked_out:
+		_once = ""
+		_once_left = 0.0
+		_cur = ""
+	elif _once_left > 0.0 and _once != "ko":
+		_once_left -= delta
+		if _once_left <= 0.0:
+			_once = ""
+			_cur = ""
+	if knocked_out:
+		if _once != "ko":
+			on_ko()
+	elif _once == "":
+		if _celebrate:
+			_loop("victory", 1.0)
+		elif water and not on_floor:
+			_loop("swim", 1.0 + speed * 0.06)
+		elif not on_floor:
+			# jump plays once on take-off; once he starts coming down he falls
+			if vy < -0.5 and _cur != _clip("fall"):
+				_loop("fall", 1.0)
+		elif speed > 0.3:
+			if speed > walk_speed + 0.4:
+				_loop("run", clampf(speed / run_speed, 0.7, 1.3))
+			else:
+				_loop("walk", clampf(speed / walk_speed, 0.6, 1.3))
+		else:
+			_loop("idle", 1.0)
+
+	# idle fidgets: only after standing still for a while (5-10 s, random)
+	if still and _once == "":
+		_idle_t += delta
+		if _idle_t >= _idle_next:
+			_idle_t = 0.0
+			_idle_next = randf_range(FIDGET_MIN, FIDGET_MAX)
+			var f: String = FIDGETS[randi() % FIDGETS.size()]
+			if _ap.has_animation(f):
+				_ap.speed_scale = 1.0
+				_ap.play(f, 0.2)
+				_cur = f
+				_once = "fidget"
+				_once_left = _ap.get_animation(f).length
+	elif _once != "fidget":
+		_idle_t = 0.0
+
+	if on_floor and not _was_floor and not knocked_out and _once == "" and speed <= 0.3 and not water:
+		_section(["land"], true)
+		_once = "land"
+	if on_floor and not _was_floor and _cur.begins_with("Jump"):
+		_cur = ""
+	_was_floor = on_floor
+	_vy_prev = vy
+
+	# face left / right (turned a little toward the camera)
+	var target := deg_to_rad(FACE_YAW) * float(facing)
+	if knocked_out:
+		target = 0.0
+	_yaw = lerp_angle(_yaw, target, minf(1.0, delta * TURN_SPEED))
+	_root.rotation.y = _yaw
+	# squash & stretch from the feet
+	_body.scale = Vector3(squash.x, squash.y, squash.x) * NEW_SCALE
 
 
 func _spring(x: float, v: float, target: float, k: float, damp: float, delta: float) -> Vector2:

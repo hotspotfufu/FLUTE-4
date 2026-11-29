@@ -1,7 +1,10 @@
 extends CanvasLayer
 ## On-screen controls for FLUTTE.
-##   * Virtual joystick (left side): drag anywhere on the left of the screen.
-##     Push a little to walk, push all the way to run.
+##   * Virtual joystick (left side): touch anywhere on the left of the screen.
+##     Push a little to walk, push all the way to run. Slide back and forth
+##     freely - it follows your finger every frame and never locks a direction.
+##   * All action buttons sit in ONE row along the bottom-right:
+##     STAFF  TAIL  (FIRE)  (BALL)  JUMP
 ##   * JUMP button (bottom right) - tap again in the air to double jump.
 ##   * STAFF button - swing the bamboo staff.
 ##   * TAIL button - spin around and whip enemies with his tail.
@@ -15,17 +18,19 @@ extends CanvasLayer
 
 const JOY_RADIUS := 120.0
 const KNOB_RADIUS := 52.0
-const JUMP_RADIUS := 96.0
-const STAFF_RADIUS := 80.0
-const TAIL_RADIUS := 72.0
-const BEAM_RADIUS := 70.0
-const FIRE_RADIUS := 66.0
+const JUMP_RADIUS := 92.0
+const STAFF_RADIUS := 78.0
+const TAIL_RADIUS := 78.0
+const BEAM_RADIUS := 78.0
+const FIRE_RADIUS := 78.0
+const ROW_GAP := 26.0          # space between buttons in the bottom row
+const ROW_BOTTOM := 36.0       # space under the row
 const TOP_RADIUS := 34.0
 const RUN_PUSH := 0.85
 const DEAD_ZONE := 0.18
-## keeps the right-hand buttons clear of itch.io's fullscreen button,
+## keeps the JUMP button clear of itch.io's fullscreen button,
 ## which sits on top of the game in the bottom-right corner
-const CORNER_SAFE := Vector2(150.0, 170.0)
+const CORNER_SAFE := Vector2(110.0, 0.0)
 ## on phones the help text hides itself after this many seconds (? brings it back)
 const HELP_AUTO_HIDE := 8.0
 ## a phone held upright squeezes the 1920-wide screen into a narrow one, so the
@@ -83,7 +88,7 @@ func _hook_level() -> void:
 		return
 	_hint = level.get_node_or_null("HUD/Hint") as Label
 	if _hint:
-		_hint.offset_top = 96.0 * _k + (12.0 if _k > 1.0 else 0.0)
+		_hint.offset_top = 120.0 * _k + (12.0 if _k > 1.0 else 0.0)
 		_hint.offset_right = 1880.0
 		# phones shrink the 1920-wide screen a lot, so touch players get bigger text
 		_hint.add_theme_font_size_override("font_size", (58 if _k > 1.0 else 40) if controls_visible else 24)
@@ -97,6 +102,17 @@ func _hook_level() -> void:
 		_day_night.set_process_unhandled_input(false)
 		_day_night.process_mode = Node.PROCESS_MODE_ALWAYS   # so day/night fades while paused
 	_refresh_hint()
+
+
+## the app lost focus (tab switched, phone locked, notification): let go of everything
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_APPLICATION_FOCUS_OUT or what == NOTIFICATION_WM_WINDOW_FOCUS_OUT:
+		_joy_index = -1
+		_jump_index = -1
+		_staff_index = -1
+		_tail_index = -1
+		_beam_index = -1
+		_release_all()
 
 
 func _process(delta: float) -> void:
@@ -121,32 +137,73 @@ func _size() -> Vector2:
 
 func _joy_home() -> Vector2:
 	var s := _size()
-	return Vector2(230.0, s.y - 230.0)
+	if s.y > s.x:
+		# upright phone: the button row uses the whole bottom, the stick sits above it
+		return Vector2(s.x * 0.28, s.y - ROW_BOTTOM - JUMP_RADIUS * 2.0 - 190.0)
+	return Vector2(210.0, s.y - ROW_BOTTOM - JUMP_RADIUS - 40.0)
+
+
+## the action buttons that are showing, left to right, with their sizes
+func _row_buttons() -> Array:
+	var list: Array = [["staff", STAFF_RADIUS], ["tail", TAIL_RADIUS]]
+	if _has_rockets():
+		list.append(["fire", FIRE_RADIUS])
+	if _beam_ready():
+		list.append(["beam", BEAM_RADIUS])
+	list.append(["jump", JUMP_RADIUS])
+	return list
+
+
+## one row along the bottom: JUMP in the corner, the others to its left.
+## If the screen is too narrow for the row, everything shrinks to fit.
+func _row_scale() -> float:
+	var s := _size()
+	var need := 0.0
+	for b in _row_buttons():
+		need += float(b[1]) * 2.0 + ROW_GAP
+	var room := s.x - CORNER_SAFE.x / _k - 20.0
+	if s.x > s.y:
+		room = s.x * 0.62 - CORNER_SAFE.x / _k
+	return clampf(room / maxf(need, 1.0), 0.55, 1.0)
+
+
+func _row_pos(which: String) -> Vector2:
+	var s := _size()
+	var k := _row_scale()
+	var y := s.y - ROW_BOTTOM - JUMP_RADIUS * k
+	var x := s.x - CORNER_SAFE.x / _k
+	var list := _row_buttons()
+	for i in range(list.size() - 1, -1, -1):
+		var r := float(list[i][1]) * k
+		x -= r
+		if list[i][0] == which:
+			return Vector2(x, y)
+		x -= r + ROW_GAP * k
+	return Vector2(-9999, -9999)       # not showing
+
+
+func _btn_r(radius: float) -> float:
+	return radius * _row_scale()
 
 
 func _jump_pos() -> Vector2:
-	var s := _size()
-	return Vector2(s.x - 170.0, s.y - 190.0) - CORNER_SAFE / _k
+	return _row_pos("jump")
 
 
 func _staff_pos() -> Vector2:
-	var s := _size()
-	return Vector2(s.x - 390.0, s.y - 120.0) - CORNER_SAFE / _k
+	return _row_pos("staff")
 
 
 func _tail_pos() -> Vector2:
-	var s := _size()
-	return Vector2(s.x - 380.0, s.y - 320.0) - CORNER_SAFE / _k
+	return _row_pos("tail")
 
 
 func _beam_pos() -> Vector2:
-	var s := _size()
-	return Vector2(s.x - 170.0, s.y - 410.0) - CORNER_SAFE / _k
+	return _row_pos("beam")
 
 
 func _fire_pos() -> Vector2:
-	var s := _size()
-	return Vector2(s.x - 560.0, s.y - 230.0) - CORNER_SAFE / _k
+	return _row_pos("fire")
 
 
 func _has_rockets() -> bool:
@@ -209,34 +266,62 @@ func _handle_press(index: int, pos: Vector2) -> bool:
 			return true
 	if not controls_visible:
 		return false
-	if pos.distance_to(_jump_pos()) <= JUMP_RADIUS + 20.0:
+	# a finger that lands somewhere new can never still be "holding" an old button
+	# (phone browsers sometimes lose the lift-off of a touch)
+	_forget_index(index)
+	if pos.distance_to(_jump_pos()) <= _btn_r(JUMP_RADIUS) + 20.0:
 		_jump_index = index
 		Input.action_press("flutte_jump")
 		return true
-	if pos.distance_to(_staff_pos()) <= STAFF_RADIUS + 20.0:
+	if pos.distance_to(_staff_pos()) <= _btn_r(STAFF_RADIUS) + 16.0:
 		_staff_index = index
 		Input.action_press("flutte_attack")
 		return true
-	if pos.distance_to(_tail_pos()) <= TAIL_RADIUS + 18.0:
+	if pos.distance_to(_tail_pos()) <= _btn_r(TAIL_RADIUS) + 16.0:
 		_tail_index = index
 		Input.action_press("flutte_tail")
 		return true
-	if _has_rockets() and pos.distance_to(_fire_pos()) <= FIRE_RADIUS + 16.0:
+	if _has_rockets() and pos.distance_to(_fire_pos()) <= _btn_r(FIRE_RADIUS) + 16.0:
 		_fire_index = index
 		Input.action_press("flutte_fire")
 		return true
-	if _beam_ready() and pos.distance_to(_beam_pos()) <= BEAM_RADIUS + 18.0:
+	if _beam_ready() and pos.distance_to(_beam_pos()) <= _btn_r(BEAM_RADIUS) + 16.0:
 		_beam_index = index
 		Input.action_press("flutte_special")
 		return true
 	var s := _size()
-	if pos.x < s.x * 0.45 and pos.y > 140.0 and _joy_index == -1:
+	var left_side := pos.x < s.x * (0.6 if s.y > s.x else 0.45)
+	if left_side and pos.y > 140.0:
+		# always take the stick, even if an old touch never reported lifting off
+		# (that lost lift-off is what used to leave Flutte stuck in one direction)
 		_joy_index = index
 		_joy_base = pos
 		_joy_knob = pos
 		_apply_joy()
 		return true
 	return false
+
+
+## clears any button or stick still tied to this finger number
+func _forget_index(index: int) -> void:
+	if index == _joy_index:
+		_joy_index = -1
+		_release_move()
+	if index == _jump_index:
+		_jump_index = -1
+		Input.action_release("flutte_jump")
+	if index == _staff_index:
+		_staff_index = -1
+		Input.action_release("flutte_attack")
+	if index == _tail_index:
+		_tail_index = -1
+		Input.action_release("flutte_tail")
+	if index == _beam_index:
+		_beam_index = -1
+		Input.action_release("flutte_special")
+	if index == _fire_index:
+		_fire_index = -1
+		Input.action_release("flutte_fire")
 
 
 func _handle_release(index: int) -> bool:
@@ -270,11 +355,11 @@ func _handle_release(index: int) -> bool:
 
 
 func _move_joy(pos: Vector2) -> void:
+	# the base stays where the thumb first touched, so turning around only needs
+	# a short slide back past the middle (the knob just stops at the rim)
 	var v := pos - _joy_base
 	if v.length() > JOY_RADIUS:
-		# drag the base along so the stick never "runs out"
-		_joy_base = pos - v.normalized() * JOY_RADIUS
-		v = pos - _joy_base
+		v = v.normalized() * JOY_RADIUS
 	_joy_knob = _joy_base + v
 	_apply_joy()
 
@@ -286,11 +371,14 @@ func _apply_joy() -> void:
 		_release_move()
 		return
 	var strength := clampf((absf(x) - DEAD_ZONE) / (1.0 - DEAD_ZONE) * 1.15, 0.25, 1.0)
+	# always release the other side first, so left and right are never both held
 	if x > 0.0:
 		Input.action_release("flutte_left")
+		Input.action_release("flutte_right")
 		Input.action_press("flutte_right", strength)
 	else:
 		Input.action_release("flutte_right")
+		Input.action_release("flutte_left")
 		Input.action_press("flutte_left", strength)
 	if absf(x) >= RUN_PUSH:
 		Input.action_press("flutte_run")
@@ -393,8 +481,11 @@ func _draw_controls() -> void:
 	c.draw_circle(knob, KNOB_RADIUS, Color(1, 1, 1, a + 0.3))
 	c.draw_circle(knob, KNOB_RADIUS * 0.62, Color(0.95, 0.35, 0.3, a + 0.3))
 
+	# the button row (each button is drawn scaled around its own centre)
+	var rk := _row_scale()
 	# jump
 	var jp := _jump_pos()
+	c.draw_set_transform(jp * (1.0 - rk), 0.0, Vector2(rk, rk))
 	var jdown := _jump_index != -1
 	c.draw_circle(jp, JUMP_RADIUS, Color(0.15, 0.55, 0.95, 0.85 if jdown else 0.55))
 	c.draw_arc(jp, JUMP_RADIUS, 0.0, TAU, 48, Color(1, 1, 1, 0.9), 5.0, true)
@@ -403,6 +494,7 @@ func _draw_controls() -> void:
 
 	# staff
 	var sp := _staff_pos()
+	c.draw_set_transform(sp * (1.0 - rk), 0.0, Vector2(rk, rk))
 	var sdown := _staff_index != -1
 	c.draw_circle(sp, STAFF_RADIUS, Color(0.3, 0.7, 0.2, 0.85 if sdown else 0.55))
 	c.draw_arc(sp, STAFF_RADIUS, 0.0, TAU, 48, Color(1, 1, 1, 0.9), 5.0, true)
@@ -413,6 +505,7 @@ func _draw_controls() -> void:
 
 	# tail spin
 	var tp := _tail_pos()
+	c.draw_set_transform(tp * (1.0 - rk), 0.0, Vector2(rk, rk))
 	var tdown := _tail_index != -1
 	c.draw_circle(tp, TAIL_RADIUS, Color(0.85, 0.35, 0.15, 0.85 if tdown else 0.55))
 	c.draw_arc(tp, TAIL_RADIUS, 0.0, TAU, 48, Color(1, 1, 1, 0.9), 5.0, true)
@@ -425,6 +518,7 @@ func _draw_controls() -> void:
 	# firework (only while you have rockets)
 	if _has_rockets():
 		var fp := _fire_pos()
+		c.draw_set_transform(fp * (1.0 - rk), 0.0, Vector2(rk, rk))
 		c.draw_circle(fp, FIRE_RADIUS, Color(0.95, 0.65, 0.1, 0.85 if _fire_index != -1 else 0.6))
 		c.draw_arc(fp, FIRE_RADIUS, 0.0, TAU, 48, Color(1, 1, 1, 0.9), 5.0, true)
 		c.draw_rect(Rect2(fp + Vector2(-30, -18), Vector2(44, 20)), Color(0.75, 0.55, 0.15))
@@ -436,6 +530,7 @@ func _draw_controls() -> void:
 	# beam (only once 50 bamboo are collected)
 	if _beam_ready():
 		var bp := _beam_pos()
+		c.draw_set_transform(bp * (1.0 - rk), 0.0, Vector2(rk, rk))
 		var pulse := 0.5 + 0.5 * sin(_time * 7.0)
 		c.draw_circle(bp, BEAM_RADIUS + 8.0 + pulse * 8.0, Color(1.0, 0.1, 0.15, 0.25))
 		c.draw_circle(bp, BEAM_RADIUS, Color(0.9, 0.08, 0.15, 0.9 if _beam_index != -1 else 0.75))
@@ -443,6 +538,7 @@ func _draw_controls() -> void:
 		c.draw_colored_polygon(PackedVector2Array([bp + Vector2(-26, -10), bp + Vector2(-12, -30), bp + Vector2(2, -10), bp + Vector2(-12, 12)]), Color(1, 0.75, 0.8))
 		c.draw_rect(Rect2(bp + Vector2(4, -16), Vector2(34, 12)), Color(1, 0.95, 0.95))
 		_text_center("BALL", bp + Vector2(0, 40), 24, Color.WHITE)
+	c.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 
 func _round_button(p: Vector2, r: float, on: bool) -> void:

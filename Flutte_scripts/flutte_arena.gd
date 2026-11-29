@@ -1,12 +1,15 @@
 extends Node3D
-## One painted, one-screen level of FLUTTE.
+## One side-scrolling level of FLUTTE (Kirby style).
 ##
 ## The whole level is built here from one painting (flutte_levelN.jpg):
-##   * the painting is the backdrop; the camera holds still and shows all of it
-##     (on a phone held upright the controls sit in the space under the picture;
-##      on a wide screen the camera follows Flutte up and down inside the picture)
+##   * the painting is repeated side by side (every second copy mirrored, so the
+##     edges always match) to make a longer stage that scrolls left -> right
 ##   * invisible floors / platforms are laid exactly over the painted ones
-##   * opponents arrive in waves; clear them all and the next level opens
+##   * opponents are placed along the way; Flutte can beat them, stomp them or
+##     just jump over them - nothing has to be cleared
+##   * a GOAL door waits at the far right end; touching it opens the next level
+##   * the camera follows Flutte with room to see ahead (Kirby style)
+##   * water is for swimming: no damage, tap JUMP to paddle, jump out at the surface
 ##   * levels run in order 1 -> 5; level 5 is the boss fight with Claus the Bear
 ##
 ## TO EDIT A LEVEL: every number in LEVELS is a PIXEL position in that level's
@@ -15,8 +18,10 @@ extends Node3D
 ##   "ground"  y of the line Flutte's feet stand on
 ##   "floor"   true = solid ground across the whole picture (false = water below)
 ##   "plats"   [x_left, x_right, y_top] for each platform he can stand on
-##   "waves"   groups of opponents: [kind, x, y] (+ a role for ninjas)
-##             kinds: "ninja", "mushroom", "spider", "floater"
+##   "waves"   groups of opponents: [kind, x, y] (+ a role for ninjas). They are no
+##             longer waves: group 1 is placed in the first stretch of the level,
+##             group 2 in the next stretch, and so on.
+##             kinds: "ninja", "mushroom" (now a snail), "snail", "spider", "floater"
 ##   "lanterns" [x, y, drops_cannon]      "bamboo" [x, y, how_many]
 
 const IMG_W := 1086.0          # every painting is 1086 pixels wide ...
@@ -25,10 +30,12 @@ const TILT := 7.0              # the camera looks very slightly down (shows the 
 const CAM_DIST := 30.0
 const MIN_VIEW_H := 9.0
 const BACK_Z := -2.0
+const VIEW_W := 20.0           # how many metres of level a wide screen shows (Flutte ~18% of the height)
+const LEAD := 0.18             # the camera looks this share of the screen ahead of Flutte
 
 const LEVELS := [
 	{
-		"name": "LANTERN GARDEN", "sub": "Clear out the ninjas!", "noun": "NINJAS",
+		"name": "LANTERN GARDEN", "sub": "Run to the GOAL door - stomp ninjas or jump right over them!", "noun": "NINJAS",
 		"img": "flutte_level1", "h": 1448, "ground": 990, "floor": true,
 		"min_x": 22, "max_x": 1064, "spawn": 170,
 		"plats": [[25, 163, 823], [475, 630, 722], [697, 820, 835], [888, 1022, 778],
@@ -42,7 +49,7 @@ const LEVELS := [
 		"bamboo": [[94, 823, 3], [552, 722, 3], [758, 835, 3], [955, 778, 3], [640, 990, 5]],
 	},
 	{
-		"name": "LILY POND", "sub": "Don't fall in the water!", "noun": "CRITTERS",
+		"name": "LILY POND", "sub": "Fell in the pond? Swim! Tap JUMP to paddle and hop back out", "noun": "CRITTERS",
 		"img": "flutte_level2", "h": 1440, "ground": 870, "floor": false, "water_px": 985,
 		"min_x": 16, "max_x": 1070, "spawn": 120,
 		"plats": [[0, 315, 870], [0, 85, 712], [250, 435, 787], [477, 643, 818], [580, 775, 670],
@@ -68,7 +75,7 @@ const LEVELS := [
 		"bamboo": [[120, 582, 3], [520, 840, 3], [865, 880, 3], [620, 620, 4], [420, 1000, 4]],
 	},
 	{
-		"name": "DEEP GROTTO", "sub": "More Shellfins - keep moving!", "noun": "SHELLFINS",
+		"name": "DEEP GROTTO", "sub": "Keep swimming to the GOAL door!", "noun": "SHELLFINS",
 		"img": "flutte_level4", "h": 1448, "ground": 1150, "floor": true, "water": true, "ceil_px": 322,
 		"min_x": 118, "max_x": 962, "spawn": 300,
 		"plats": [[150, 315, 745], [320, 480, 680], [410, 540, 805], [730, 830, 765], [845, 975, 712], [790, 975, 808]],
@@ -92,7 +99,8 @@ const LEVELS := [
 
 const ENEMY_SCRIPTS := {
 	"ninja": "enemy_ninja.gd",
-	"mushroom": "enemy_mushroom.gd",
+	"mushroom": "enemy_snail.gd",        # the mushrooms were replaced by snails
+	"snail": "enemy_snail.gd",
 	"spider": "enemy_spider.gd",
 	"floater": "enemy_floater.gd",
 }
@@ -127,6 +135,16 @@ var _leaving := false
 var _hop_t := -1.0
 var _splash_cd := 0.0
 var _ui_k := 1.0
+var _segs := 1                 # how many copies of the painting make up the level
+var _len := WORLD_W            # level length in metres
+var _start_x := 0.0
+var _end_x := WORLD_W
+var _cam_x := 0.0
+var _lead := 0.0
+var _focus_y := 0.0
+var _focus_ready := false
+var _surface := INF            # pond levels: height of the water surface
+var _goal: Area3D
 
 var _ui: CanvasLayer
 var _counter: Label
@@ -156,6 +174,14 @@ func _ready() -> void:
 	_waves = _d["waves"]
 	for w in _waves:
 		_total += (w as Array).size()
+	_segs = 1 if _d.has("boss_px") else maxi(2, _waves.size())
+	_len = WORLD_W * _segs
+	_start_x = _seg_x(0, float(_d["min_x"]))
+	var last := _segs - 1
+	_end_x = _seg_x(last, float(_d["min_x"]) if last % 2 == 1 else float(_d["max_x"]))
+	if _d.has("water_px"):
+		_surface = _py(float(_d["water_px"]))
+		_kill_y = _bottom_y - 4.0
 	var v := get_viewport().get_visible_rect().size
 	_ui_k = 1.5 if v.y > v.x else 1.0
 
@@ -176,6 +202,18 @@ func _px(x: float, y: float) -> Vector3:
 
 func _py(y: float) -> float:
 	return (_ground_px - y) / _ppu
+
+
+## x pixel of the painting -> world x in copy number `seg` (odd copies are mirrored)
+func _seg_x(seg: int, x_px: float) -> float:
+	var local := x_px / _ppu
+	if seg % 2 == 1:
+		local = WORLD_W - local
+	return seg * WORLD_W + local
+
+
+func _segp(seg: int, x: float, y: float) -> Vector3:
+	return Vector3(_seg_x(seg, x), _py(y), 0.0)
 
 
 func _after(seconds: float, what: Callable) -> void:
@@ -203,9 +241,11 @@ func _build_world() -> void:
 	var lift := -BACK_Z * tan(deg_to_rad(TILT))
 	var img: String = _d["img"]
 	var h := _top_y - _bottom_y
-	_quad(img + ".jpg", Vector2(WORLD_W, h), Vector3(WORLD_W * 0.5, (_top_y + _bottom_y) * 0.5 + lift, BACK_Z))
-	# a soft, dark continuation of the picture for tall phone screens
-	_quad(img + "_under.jpg", Vector2(WORLD_W, 18.0), Vector3(WORLD_W * 0.5, _bottom_y - 9.0 + lift, BACK_Z))
+	for seg in _segs:
+		var cx := seg * WORLD_W + WORLD_W * 0.5
+		_quad(img + ".jpg", Vector2(WORLD_W, h), Vector3(cx, (_top_y + _bottom_y) * 0.5 + lift, BACK_Z), seg % 2 == 1)
+		# a soft, dark continuation of the picture for tall phone screens
+		_quad(img + "_under.jpg", Vector2(WORLD_W, 18.0), Vector3(cx, _bottom_y - 9.0 + lift, BACK_Z), seg % 2 == 1)
 
 	_cam = Camera3D.new()
 	_cam.projection = Camera3D.PROJECTION_ORTHOGONAL
@@ -219,10 +259,13 @@ func _build_world() -> void:
 		_build_bubbles()
 
 
-func _quad(file: String, size: Vector2, at: Vector3) -> void:
+func _quad(file: String, size: Vector2, at: Vector3, mirror: bool = false) -> void:
 	var m := StandardMaterial3D.new()
 	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR
+	if mirror:
+		m.uv1_scale = Vector3(-1.0, 1.0, 1.0)
+		m.uv1_offset = Vector3(1.0, 0.0, 0.0)
 	var path := _dir + "/" + file
 	if ResourceLoader.exists(path):
 		m.albedo_texture = load(path)
@@ -245,7 +288,8 @@ func _build_bubbles() -> void:
 	p.lifetime = 7.0
 	p.preprocess = 7.0
 	p.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
-	p.emission_box_extents = Vector3(WORLD_W * 0.5, 0.5, 0.1)
+	p.amount = 26 * _segs
+	p.emission_box_extents = Vector3(_len * 0.5, 0.5, 0.1)
 	p.direction = Vector3(0, 1, 0)
 	p.spread = 6.0
 	p.gravity = Vector3.ZERO
@@ -262,7 +306,7 @@ func _build_bubbles() -> void:
 	q.size = Vector2(0.22, 0.22)
 	q.material = m
 	p.mesh = q
-	p.position = Vector3(WORLD_W * 0.5, 0.2, -0.6)
+	p.position = Vector3(_len * 0.5, 0.2, -0.6)
 	add_child(p)
 
 
@@ -284,21 +328,26 @@ func _box(center: Vector3, size: Vector3, one_way: bool) -> void:
 
 func _build_collision() -> void:
 	if bool(_d["floor"]):
-		_box(Vector3(WORLD_W * 0.5, -1.0, 0.0), Vector3(WORLD_W + 20.0, 2.0, 4.0), false)
-	var x0 := float(_d["min_x"]) / _ppu
-	var x1 := float(_d["max_x"]) / _ppu
-	_box(Vector3(x0 - 0.95, 10.0, 0.0), Vector3(1.0, 80.0, 4.0), false)
-	_box(Vector3(x1 + 0.95, 10.0, 0.0), Vector3(1.0, 80.0, 4.0), false)
+		_box(Vector3(_len * 0.5, -1.0, 0.0), Vector3(_len + 20.0, 2.0, 4.0), false)
+	if _d.has("water_px"):
+		# the bottom of the pond: Flutte can swim down and walk along it
+		var bed := _py(float(_d["h"]) - 60.0)
+		_box(Vector3(_len * 0.5, bed - 1.0, 0.0), Vector3(_len + 20.0, 2.0, 4.0), false)
+	_box(Vector3(_start_x - 0.95, 10.0, 0.0), Vector3(1.0, 80.0, 4.0), false)
+	_box(Vector3(_end_x + 0.95, 10.0, 0.0), Vector3(1.0, 80.0, 4.0), false)
 	if _d.has("ceil_px"):
-		_box(Vector3(WORLD_W * 0.5, _py(float(_d["ceil_px"])) + 0.5, 0.0), Vector3(WORLD_W + 4.0, 1.0, 4.0), false)
+		_box(Vector3(_len * 0.5, _py(float(_d["ceil_px"])) + 0.5, 0.0), Vector3(_len + 4.0, 1.0, 4.0), false)
 	var plats: Array = _d["plats"]
-	for pl in plats:
-		var a: Array = pl
-		var left := float(a[0]) / _ppu
-		var right := float(a[1]) / _ppu
-		var top := _py(float(a[2]))
-		# 0.4 thick, top surface exactly on the painted platform
-		_box(Vector3((left + right) * 0.5, top - 0.2, 0.0), Vector3(right - left, 0.4, 2.0), true)
+	for seg in _segs:
+		for pl in plats:
+			var a: Array = pl
+			var xa := _seg_x(seg, float(a[0]))
+			var xb := _seg_x(seg, float(a[1]))
+			var left := minf(xa, xb)
+			var right := maxf(xa, xb)
+			var top := _py(float(a[2]))
+			# 0.4 thick, top surface exactly on the painted platform
+			_box(Vector3((left + right) * 0.5, top - 0.2, 0.0), Vector3(right - left, 0.4, 2.0), true)
 
 
 # ------------------------------------------------------------------ Flutte
@@ -311,11 +360,13 @@ func _spawn_player() -> void:
 	add_child(_player)
 	_player.set("spawn_point", spawn)
 	_player.set("_last_safe", spawn)
-	_player.set("min_x", float(_d["min_x"]) / _ppu)
-	_player.set("max_x", float(_d["max_x"]) / _ppu)
+	_player.set("min_x", _start_x)
+	_player.set("max_x", _end_x)
 	_player.set("kill_y", _kill_y)
 	_player.set("fall_damage", 10)
 	_player.set("water_mode", _water)
+	if _surface < INF:
+		_player.set("water_surface", _surface)
 
 	# the on-screen help text (flutte_touch_controls.gd fills it in)
 	var hud_layer := CanvasLayer.new()
@@ -343,27 +394,28 @@ func _spawn_props() -> void:
 	_holder.name = "Opponents"
 	add_child(_holder)
 	var lantern: Script = load(_dir + "/breakable_lantern.gd")
+	var trail: Script = load(_dir + "/bamboo_trail.gd")
 	var i := 0
 	var lanterns: Array = _d["lanterns"]
-	for item in lanterns:
-		var a: Array = item
-		var l: Area3D = lantern.new()
-		l.set("drops_cannon", bool(a[2]))
-		l.set("yellow_sticks", 2 if i % 2 == 0 else 3)
-		l.position = _px(float(a[0]), float(a[1])) + Vector3(0, 1.75, 0)
-		_holder.add_child(l)
-		i += 1
-	var trail: Script = load(_dir + "/bamboo_trail.gd")
 	var sticks: Array = _d["bamboo"]
-	for item in sticks:
-		var a: Array = item
-		var t: Node3D = trail.new()
-		t.set("count", int(a[2]))
-		t.set("spacing", 0.55)
-		t.set("shape", 1 if int(a[2]) >= 4 else 0)
-		t.set("arc_height", 0.8)
-		t.position = _px(float(a[0]), float(a[1])) + Vector3(0, 0.95, 0)
-		_holder.add_child(t)
+	for seg in _segs:
+		for item in lanterns:
+			var a: Array = item
+			var l: Area3D = lantern.new()
+			l.set("drops_cannon", bool(a[2]))
+			l.set("yellow_sticks", 2 if i % 2 == 0 else 3)
+			l.position = _segp(seg, float(a[0]), float(a[1])) + Vector3(0, 1.75, 0)
+			_holder.add_child(l)
+			i += 1
+		for item in sticks:
+			var a: Array = item
+			var t: Node3D = trail.new()
+			t.set("count", int(a[2]))
+			t.set("spacing", 0.55)
+			t.set("shape", 1 if int(a[2]) >= 4 else 0)
+			t.set("arc_height", 0.8)
+			t.position = _segp(seg, float(a[0]), float(a[1])) + Vector3(0, 0.95, 0)
+			_holder.add_child(t)
 
 
 # ------------------------------------------------------------------ the fight
@@ -378,37 +430,50 @@ func _begin() -> void:
 		_player.call("add_rockets", carry_rockets)
 	_fade_to(0.0, 0.5)
 	_show_banner("LEVEL %d  -  %s" % [level_index + 1, str(_d["name"])], str(_d["sub"]), 2.4)
+	_counter.visible = false          # nothing has to be cleared any more
 	if _d.has("boss_px"):
-		_counter.visible = false
 		_after(1.8, _spawn_boss)
 	else:
-		_update_counter()
-		_after(1.0, _next_wave)
+		_place_enemies()
+		_build_goal()
 
 
-func _next_wave() -> void:
-	_wave += 1
-	if _wave >= _waves.size():
-		_level_clear()
-		return
-	var list: Array = _waves[_wave]
-	_alive = list.size()
-	if _wave > 0:
-		_show_banner("WAVE %d" % (_wave + 1), "", 1.0)
-	for e in list:
-		_spawn_enemy(e)
+## every group of opponents gets its own stretch of the level, spread out
+## (Kirby style: one at a time, now and then two - never a crowd)
+const ENEMY_GAP := 6.0
+
+func _place_enemies() -> void:
+	var spawn_x := float(_d["spawn"]) / _ppu
+	var placed: Array[Vector3] = []
+	for wi in _waves.size():
+		var seg := mini(wi, _segs - 1)
+		for e in (_waves[wi] as Array):
+			var pos := _segp(seg, float(e[1]), float(e[2]))
+			if seg == 0 and absf(pos.x - spawn_x) < 5.0:
+				continue          # never right next to Flutte at the start
+			var crowded := false
+			for q in placed:
+				var gap := ENEMY_GAP if str(e[0]) != "floater" else 3.5
+				if absf(q.x - pos.x) < gap and absf(q.y - pos.y) < 3.0:
+					crowded = true
+					break
+			if crowded:
+				continue
+			placed.append(pos)
+			_spawn_enemy(e, seg)
 
 
-func _spawn_enemy(e: Array) -> void:
+func _spawn_enemy(e: Array, seg: int = 0) -> void:
 	var kind := str(e[0])
 	if not ENEMY_SCRIPTS.has(kind):
-		_alive -= 1
 		return
 	var n: CharacterBody3D = load(_dir + "/" + str(ENEMY_SCRIPTS[kind])).new()
-	var pos := _px(float(e[1]), float(e[2]))
+	var pos := _segp(seg, float(e[1]), float(e[2]))
 	if kind == "floater":
-		n.set("bound_min", Vector2(float(_d["min_x"]) / _ppu + 0.3, 0.7))
-		n.set("bound_max", Vector2(float(_d["max_x"]) / _ppu - 0.3, _top_y - 1.0))
+		var a := _seg_x(seg, float(_d["min_x"]))
+		var b := _seg_x(seg, float(_d["max_x"]))
+		n.set("bound_min", Vector2(minf(a, b) + 0.3, 0.7))
+		n.set("bound_max", Vector2(maxf(a, b) - 0.3, _top_y - 1.0))
 	else:
 		pos.y += 0.3
 	if e.size() > 3:
@@ -418,7 +483,6 @@ func _spawn_enemy(e: Array) -> void:
 	n.position = pos
 	_holder.add_child(n)
 	n.set("home", pos)
-	_puff(pos + Vector3(0, 0.6, 0.3), Color(1.0, 1.0, 1.0, 0.9))
 
 
 func _spawn_boss() -> void:
@@ -429,15 +493,83 @@ func _spawn_boss() -> void:
 	_boss_bar.visible = true
 
 
-## opponents report here when they are beaten
+## opponents report here when they are beaten (just counted - nothing to clear)
 func on_enemy_defeated(enemy: Node) -> void:
 	if enemy.is_in_group("boss"):
 		return
 	_defeated += 1
-	_alive -= 1
-	_update_counter()
-	if _alive <= 0 and not _cleared:
-		_after(0.9, _next_wave)
+
+
+## the GOAL: a bamboo gate with a glowing lantern at the far right of the level
+func _build_goal() -> void:
+	var x := _end_x - 1.6
+	var y := 0.0
+	var gate := Node3D.new()
+	gate.name = "Goal"
+	gate.position = Vector3(x, y, -0.5)
+	add_child(gate)
+	var bamboo := StandardMaterial3D.new()
+	bamboo.albedo_color = Color(0.62, 0.78, 0.3)
+	bamboo.roughness = 0.8
+	for side in [-1.0, 1.0]:
+		var post := MeshInstance3D.new()
+		var cm := CylinderMesh.new()
+		cm.top_radius = 0.11
+		cm.bottom_radius = 0.13
+		cm.height = 3.4
+		cm.material = bamboo
+		post.mesh = cm
+		post.position = Vector3(side * 0.95, 1.7, 0)
+		gate.add_child(post)
+	var red := StandardMaterial3D.new()
+	red.albedo_color = Color(0.85, 0.18, 0.2)
+	red.roughness = 0.7
+	for k in 2:
+		var bar := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		bm.size = Vector3(2.7 - k * 0.4, 0.2, 0.25)
+		bm.material = red
+		bar.mesh = bm
+		bar.position = Vector3(0, 3.35 - k * 0.5, 0)
+		gate.add_child(bar)
+	var lamp := MeshInstance3D.new()
+	var sm := SphereMesh.new()
+	sm.radius = 0.32
+	sm.height = 0.7
+	var lm := StandardMaterial3D.new()
+	lm.albedo_color = Color(1.0, 0.85, 0.5)
+	lm.emission_enabled = true
+	lm.emission = Color(1.0, 0.7, 0.3)
+	lm.emission_energy_multiplier = 2.0
+	sm.material = lm
+	lamp.mesh = sm
+	lamp.position = Vector3(0, 2.3, 0)
+	gate.add_child(lamp)
+	var word := Label3D.new()
+	word.text = "GOAL"
+	word.font_size = 96
+	word.outline_size = 20
+	word.modulate = Color(1.0, 0.92, 0.55)
+	word.outline_modulate = Color(0.45, 0.05, 0.1)
+	word.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	word.position = Vector3(0, 4.0, 0.3)
+	gate.add_child(word)
+	_goal = Area3D.new()
+	_goal.collision_layer = 0
+	_goal.collision_mask = 2          # Flutte
+	var cs := CollisionShape3D.new()
+	var box := BoxShape3D.new()
+	box.size = Vector3(1.6, 3.4, 3.0)
+	cs.shape = box
+	cs.position = Vector3(0, 1.7, 0.5)
+	_goal.add_child(cs)
+	gate.add_child(_goal)
+	_goal.body_entered.connect(_on_goal)
+
+
+func _on_goal(body: Node) -> void:
+	if body == _player:
+		_level_clear()
 
 
 func on_boss_health(hp: int, max_hp: int) -> void:
@@ -462,7 +594,7 @@ func _level_clear() -> void:
 		return
 	_cleared = true
 	_player.call("heal", 999)
-	_show_banner("LEVEL CLEAR!", "Full health - on to the next one", 2.0)
+	_show_banner("GOAL!", "On to the next level", 2.0)
 	_hop_t = 0.0
 	if _player.has_method("celebrate"):
 		_player.call("celebrate", true)
@@ -538,17 +670,28 @@ func _physics_process(delta: float) -> void:
 	_splash_cd -= delta
 	if _player == null or not is_instance_valid(_player):
 		return
-	if _d.has("water_px"):
-		var surface := _py(float(_d["water_px"]))
-		if _player.global_position.y < surface - 0.2 and _splash_cd <= 0.0:
-			_splash_cd = 0.6
-			_puff(Vector3(_player.global_position.x, surface, 0.4), Color(0.75, 0.92, 1.0))
-		# anything that tumbles into the pond is out of the fight
+	if _surface < INF:
+		# the pond: Flutte swims in it (no damage) and can jump back out at the surface
+		var under := _player.global_position.y < _surface - 0.3
+		if under != bool(_player.get("water_mode")):
+			_player.set("water_mode", under)
+			if _splash_cd <= 0.0:
+				_splash_cd = 0.5
+				_puff(Vector3(_player.global_position.x, _surface, 0.4), Color(0.75, 0.92, 1.0))
+		# opponents that tumble into the pond are out of the fight
 		for e in get_tree().get_nodes_in_group("enemies"):
-			if e is Node3D and (e as Node3D).global_position.y < _kill_y - 0.5 and not bool(e.get("dead")):
-				_puff(Vector3((e as Node3D).global_position.x, surface, 0.4), Color(0.75, 0.92, 1.0))
+			if e is Node3D and (e as Node3D).global_position.y < _surface - 0.8 and not bool(e.get("dead")):
+				_puff(Vector3((e as Node3D).global_position.x, _surface, 0.4), Color(0.75, 0.92, 1.0))
 				if e.has_method("take_hit"):
 					e.call("take_hit", 999, null)
+	# opponents only wake up when they're near the screen (Kirby style)
+	var px := _player.global_position.x
+	for e in get_tree().get_nodes_in_group("enemies"):
+		if e is Node3D and not e.is_in_group("boss") and not bool(e.get("dead")):
+			var near := absf((e as Node3D).global_position.x - px) < 15.0
+			var want := Node.PROCESS_MODE_INHERIT if near else Node.PROCESS_MODE_DISABLED
+			if (e as Node).process_mode != want:
+				(e as Node).process_mode = want
 	if _hop_t >= 0.0:
 		_hop_t += delta
 		if _hop_t < 4.0 and _player.is_on_floor() and fmod(_hop_t, 0.7) < 0.1:
@@ -570,24 +713,45 @@ func _update_camera(delta: float) -> void:
 	var v := get_viewport().get_visible_rect().size
 	var aspect := v.x / maxf(v.y, 1.0)
 	var tilt := deg_to_rad(TILT)
-	# always show the full width of the painting
-	var view_h := maxf(WORLD_W / aspect, MIN_VIEW_H)
+	# wide screens show VIEW_W metres of level and scroll; upright phones show one
+	# painting's width (picture at the top, controls in the space below)
+	var view_w := minf(VIEW_W if aspect >= 1.0 else WORLD_W, _len)
+	var view_h := maxf(view_w / aspect, MIN_VIEW_H)
+	var real_w := view_h * aspect
 	_cam.size = view_h * cos(tilt)
+	var have_player := _player != null and is_instance_valid(_player)
+
+	# --- up / down: ignore normal jumps; move when he lands higher or lower,
+	#     or gets far from the middle (big falls and climbs)
 	var picture_h := _top_y - _bottom_y
-	var target := _top_y - view_h * 0.5          # tall screens: picture at the top, controls below
+	var target_y := _top_y - view_h * 0.5
 	if view_h < picture_h:
-		# wide screens can't show the whole height, so follow Flutte up and down
-		var focus := 2.6
-		if _player != null and is_instance_valid(_player):
-			focus = _player.global_position.y + 2.6
-		target = clampf(focus, _bottom_y + view_h * 0.5, _top_y - view_h * 0.5)
+		if have_player:
+			var want := _player.global_position.y + view_h * 0.22   # ground sits ~28% up the screen
+			if not _focus_ready or _player.is_on_floor() or absf(want - _focus_y) > view_h * 0.3:
+				_focus_y = want
+				_focus_ready = true
+		elif not _focus_ready:
+			_focus_y = 2.6
+		target_y = clampf(_focus_y, _bottom_y + view_h * 0.5, _top_y - view_h * 0.5)
+
+	# --- left / right: follow Flutte with room to see ahead, never past the level ends
+	var target_x := _len * 0.5
+	if real_w < _len - 0.01:
+		if have_player:
+			var f := float(_player.get("facing"))
+			_lead = move_toward(_lead, f * real_w * LEAD, real_w * LEAD * 4.0 * delta)
+			target_x = _player.global_position.x + _lead
+		target_x = clampf(target_x, real_w * 0.5, _len - real_w * 0.5)
 	if not _cam_ready:
 		_cam_ready = true
-		_cam_y = target
-	_cam_y = lerpf(_cam_y, target, minf(1.0, delta * 3.5))
+		_cam_y = target_y
+		_cam_x = target_x
+	_cam_y = lerpf(_cam_y, target_y, minf(1.0, delta * 3.5))
+	_cam_x = lerpf(_cam_x, target_x, minf(1.0, delta * 5.5))
 
 	# hits and stomps shake the screen (Flutte's script asks for it)
-	if _player != null and is_instance_valid(_player):
+	if have_player:
 		var asked := float(_player.get("_shake"))
 		if asked > 0.0:
 			_shake = maxf(_shake, asked)
@@ -595,7 +759,7 @@ func _update_camera(delta: float) -> void:
 	_shake = move_toward(_shake, 0.0, delta * 0.6)
 	var jx := randf_range(-1.0, 1.0) * _shake
 	var jy := randf_range(-1.0, 1.0) * _shake
-	_cam.position = Vector3(WORLD_W * 0.5 + jx, _cam_y + jy + CAM_DIST * sin(tilt), CAM_DIST * cos(tilt))
+	_cam.position = Vector3(_cam_x + jx, _cam_y + jy + CAM_DIST * sin(tilt), CAM_DIST * cos(tilt))
 
 
 # ------------------------------------------------------------------ UI
@@ -646,7 +810,7 @@ func _build_ui() -> void:
 
 	_boss_bar = Control.new()
 	_boss_bar.set_anchors_preset(Control.PRESET_CENTER_TOP)
-	_boss_bar.position = Vector2(-430, 16)
+	_boss_bar.position = Vector2(-170, 6)      # right of Flutte's health bar (top left)
 	_boss_bar.size = Vector2(860, 100)
 	_boss_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_boss_bar.draw.connect(_draw_boss_bar)
@@ -681,8 +845,7 @@ func _fade_to(alpha: float, secs: float) -> void:
 
 
 func _update_counter() -> void:
-	var left := maxi(0, _total - _defeated)
-	_counter.text = "%s LEFT: %d / %d" % [str(_d["noun"]), left, _total]
+	_counter.visible = false     # no "enemies left" counter: nothing has to be cleared
 
 
 func _show_banner(title: String, sub: String, secs: float) -> void:

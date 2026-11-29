@@ -91,12 +91,14 @@ func _ready() -> void:
 	_rocket_label.text = "x 0  (G)"
 	_rocket_box.add_child(_rocket_label)
 
-	# ---- health bar, bottom middle
+	# ---- health bar, top left (next to the ? / controls / settings buttons),
+	#      so the bottom of the screen is free for the joystick and button row
 	_health = Control.new()
-	_health.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	_health.set_anchors_preset(Control.PRESET_TOP_LEFT)
 	_health.custom_minimum_size = Vector2(640, 120)
 	_health.size = Vector2(640, 120)
-	_health.position = Vector2(-320, -132)
+	_health.scale = Vector2(0.8, 0.8)
+	_health.position = Vector2(262, 4)
 	_health.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_health.draw.connect(_draw_health)
 	add_child(_health)
