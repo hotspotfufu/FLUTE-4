@@ -267,7 +267,7 @@ A. The game is exported for the WEB (itch.io). Godot web builds use the Compatib
    * Depth of field: only a light blur on the farthest background layer, baked into the image
      or a cheap shader. No real DOF.
 
-B. Characters (Flute, spider, snail in res://flutte_assets/): they already have the approved
+B. Characters (Flute, spider, snail in res://): they already have the approved
    soft style, smooth normals and a thin outline built into the model. Do NOT replace or
    regenerate them. Only adjust their materials: roughness 0.8-0.9, metallic 0, optional
    Rim (0.3-0.4, tint 0.3) and Toon diffuse. Make sure they are lit by the same lights as the level.

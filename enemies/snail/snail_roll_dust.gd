@@ -2,7 +2,7 @@ extends Node3D
 ## Snail shell-roll dust. Attach to the node holding the imported Snail_soft_style_rigged.glb.
 ## Dust ONLY appears while the "ShellRoll" animation plays; it is off for every other animation.
 
-@export var dust_texture: Texture2D = preload("res://flutte_assets/enemies/snail/dust_puff.png")
+@export var dust_texture: Texture2D = preload("dust_puff.png")
 @onready var anim: AnimationPlayer = find_child("AnimationPlayer", true, false)
 var dust: CPUParticles3D
 

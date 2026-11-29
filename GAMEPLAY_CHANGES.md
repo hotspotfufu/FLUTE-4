@@ -2,7 +2,7 @@
 
 Read this whole file, look at how the current project is built (2D or 3D nodes, existing player,
 enemy, wave, HUD and joystick scripts), then make these 8 changes. Keep what already works.
-Use the new assets in `res://flutte_assets/` (see README.txt there). Flute's model now has a
+Use the new assets in `res://` (see README.txt there). Flute's model now has a
 **Swim** animation in addition to: Idle, Idle_* fidgets, Walk, Run, Jump, Fall, Land,
 StaffAttack, TailAttack, Hurt, Defeat, Victory.
 
@@ -112,11 +112,11 @@ The joystick currently locks onto a direction. Rewrite it as a proper analog sti
 ## 7. Replace two enemies with the new models
 
 - **Spider:** replace the spider enemy's current model with
-  `res://flutte_assets/enemies/spider/Spider_soft_style_rigged.glb`.
+  `res://enemies/spider/Spider_soft_style_rigged.glb`.
   Map its behavior to the new animations: Idle, Walk (moving), Run (chasing), Attack, Hurt, Defeat.
   Keep its existing gameplay (health, damage, hitbox), adjusting the collision shape to fit the new model.
 - **Mushroom enemies → snails:** every mushroom enemy becomes a snail, in the same spots.
-  Use `res://flutte_assets/enemies/snail/Snail_soft_style_rigged.glb` and attach
+  Use `res://enemies/snail/Snail_soft_style_rigged.glb` and attach
   `snail_roll_dust.gd` to it. Animations: Idle, Crawl (moving), Hurt, Defeat, ShellRoll.
   Snail behavior: crawls slowly back and forth on its platform (turns at edges and walls).
   When Flute is within about 4 body-lengths in front of it, it sometimes (not every time) does

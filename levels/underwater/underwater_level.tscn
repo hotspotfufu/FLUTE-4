@@ -1,8 +1,8 @@
 [gd_scene load_steps=5 format=3]
 
-[ext_resource type="Texture2D" path="res://flutte_assets/levels/underwater/underwater_bg.png" id="1_bg"]
-[ext_resource type="Shader" path="res://flutte_assets/levels/underwater/underwater_water.gdshader" id="2_sh"]
-[ext_resource type="Script" path="res://flutte_assets/levels/underwater/underwater_life.gd" id="3_life"]
+[ext_resource type="Texture2D" path="underwater_bg.png" id="1_bg"]
+[ext_resource type="Shader" path="underwater_water.gdshader" id="2_sh"]
+[ext_resource type="Script" path="underwater_life.gd" id="3_life"]
 
 [sub_resource type="ShaderMaterial" id="ShaderMaterial_water"]
 shader = ExtResource("2_sh")

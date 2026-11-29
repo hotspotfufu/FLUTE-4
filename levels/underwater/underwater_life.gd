@@ -3,8 +3,8 @@ extends Node2D
 ## Add this node as a CHILD of the Sprite2D showing underwater_bg.png (with "Centered" turned OFF),
 ## so its coordinates match the picture's pixels (2172 x 724).
 
-@export var fish_texture: Texture2D = preload("res://flutte_assets/levels/underwater/fish.png")
-@export var bubble_texture: Texture2D = preload("res://flutte_assets/levels/underwater/bubble.png")
+@export var fish_texture: Texture2D = preload("fish.png")
+@export var bubble_texture: Texture2D = preload("bubble.png")
 @export var area := Rect2(120, 200, 1930, 330)      # where fish may swim (picture pixels)
 @export var schools := 3
 @export var fish_scale := 0.28
