@@ -1,0 +1,162 @@
+name: Build FLUTTE (Web)
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GODOT_VERSION: "4.7.2"
+  GODOT_STATUS: "stable"
+
+jobs:
+  web:
+    name: Verify and export Web build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Restore folder layout if files were uploaded flat
+        shell: bash
+        run: |
+          move() {
+            [ -f "$1" ] || return 0
+            if [ -f "$2/$1" ]; then rm -f "$1"; echo "removed duplicate $1 (kept $2/$1)"
+            else mkdir -p "$2" && mv -f "$1" "$2/$1" && echo "moved $1 -> $2/"; fi
+          }
+          move bamboo_forest_builder.gd Scripts/Environments
+          move bamboo_platform.gd Scripts/Environments
+          move day_night_controller.gd Scripts/Environments
+          move stage1_preview_camera.gd Scripts/Environments
+          move BambooPlatform.tscn Scenes/Environments
+          move Level01_BambooForest.tscn Scenes/Levels
+          move foliage_sway.gdshader Assets/Materials
+          move sky_backdrop.gdshader Assets/Materials
+          move panda_reference_sheet.png Assets/Characters/Panda
+          move panda_side.png Assets/Characters/Panda
+          move main_menu_reference.png Assets/UI
+          move petal.png Assets/Effects
+          move validate_project.py tools
+          move ci_verify.gd tools
+          for f in *.gd *.png *.jpg *.jpeg *.glb *.import; do
+            [ -f "$f" ] || continue
+            [ "$f" = "icon.png" ] && continue
+            move "$f" Flutte_scripts/Flutte_scripts
+          done
+          rm -rf .godot
+          find . -name "*.import" -not -path "./.git/*" -delete
+          test -f project.godot || { echo "::error::project.godot not found at the repository root"; exit 1; }
+
+      - name: Cache Godot and export templates
+        id: godot-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/godot-bin
+            ~/.local/share/godot/export_templates
+          key: godot-${{ env.GODOT_VERSION }}-${{ env.GODOT_STATUS }}-v1
+
+      - name: Install Godot and export templates
+        if: steps.godot-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${GODOT_VERSION}-${GODOT_STATUS}"
+          fetch() {
+            curl -fsSL --retry 3 -o "$2" "https://github.com/godotengine/godot/releases/download/${TAG}/$1" \
+            || curl -fsSL --retry 3 -o "$2" "https://github.com/godotengine/godot-builds/releases/download/${TAG}/$1" \
+            || { echo "::error::Could not download $1 for Godot ${TAG}"; exit 1; }
+          }
+          fetch "Godot_v${TAG}_linux.x86_64.zip" godot.zip
+          fetch "Godot_v${TAG}_export_templates.tpz" templates.tpz
+          mkdir -p ~/godot-bin
+          unzip -q godot.zip -d ~/godot-bin
+          mv ~/godot-bin/Godot_v${TAG}_linux.x86_64 ~/godot-bin/godot
+          chmod +x ~/godot-bin/godot
+          TDIR=~/.local/share/godot/export_templates/${GODOT_VERSION}.${GODOT_STATUS}
+          mkdir -p "$TDIR" /tmp/tpl
+          unzip -q templates.tpz -d /tmp/tpl
+          mv /tmp/tpl/templates/* "$TDIR/"
+          rm -f godot.zip templates.tpz
+
+      - name: Show Godot version
+        shell: bash
+        run: |
+          echo "$HOME/godot-bin" >> "$GITHUB_PATH"
+          ~/godot-bin/godot --headless --version
+
+      - name: Import project
+        shell: bash
+        run: |
+          mkdir -p logs
+          set +e
+          timeout 900 godot --headless --path . --import 2>&1 | tee logs/1-import.log
+          exit 0
+
+      - name: Compile all scripts and load all scenes
+        id: verify
+        shell: bash
+        run: |
+          set +e
+          timeout 300 godot --headless --path . --script res://tools/ci_verify.gd 2>&1 | tee logs/2-verify.log
+          echo "code=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
+          exit 0
+
+      - name: Run main scene for a few seconds
+        id: smoke
+        shell: bash
+        run: |
+          set +e
+          timeout 120 godot --headless --path . --quit-after 300 2>&1 | tee logs/3-run.log
+          echo "code=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
+          exit 0
+
+      - name: Report errors (stop here if any)
+        shell: bash
+        run: |
+          FATAL='SCRIPT ERROR|SHADER ERROR|Parse Error|CI_FAIL|Failed loading resource|Failed to load (script|resource)|Cannot open file|Unable to (open|load)|Can.t load|Invalid (call|get|set|access)|Shader compilation failed'
+          echo "## FLUTTE build check" >> "$GITHUB_STEP_SUMMARY"
+          if grep -nE "$FATAL" logs/*.log > fatal.txt || [ "${{ steps.verify.outputs.code }}" != "0" ]; then
+            echo "### Errors found - no build was exported" >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            grep -nE -A3 "$FATAL" logs/*.log >> "$GITHUB_STEP_SUMMARY" || true
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            cat fatal.txt
+            echo "::error::Project has errors (see the run summary). Export skipped."
+            exit 1
+          fi
+          echo "### Checks passed" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Export Web build
+        shell: bash
+        run: |
+          set +e
+          mkdir -p build/web
+          timeout 900 godot --headless --path . --export-release "Web" build/web/index.html 2>&1 | tee logs/4-export.log
+          set -e
+          for f in index.html index.js index.wasm index.pck; do
+            test -s "build/web/$f" || { echo "::error::Export did not produce build/web/$f"; exit 1; }
+          done
+          echo "Download FLUTTE-web from Artifacts below and upload that ZIP to itch.io as an HTML game." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Web build (ZIP)
+        uses: actions/upload-artifact@v4
+        with:
+          name: FLUTTE-web
+          path: build/web/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: logs/
+          if-no-files-found: ignore
+          retention-days: 14
