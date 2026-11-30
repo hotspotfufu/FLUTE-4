@@ -238,7 +238,7 @@ func _build_world() -> void:
 
 	# things behind the play lane are lifted a touch so the tilted camera
 	# still lines them up exactly with the invisible floors
-	var lift := -BACK_Z * tan(deg_to_rad(TILT))
+	var lift := BACK_Z * tan(deg_to_rad(TILT))
 	var img: String = _d["img"]
 	var h := _top_y - _bottom_y
 	for seg in _segs:

@@ -79,6 +79,9 @@ var _body: Node3D            # new model: pivot at his feet (squash & stretch)
 var _mats: Array[StandardMaterial3D] = []
 var _idle_t := 0.0
 var _idle_next := 7.0
+var _swim_tilt := 0.0         # new model: body lean while swimming (radians)
+var _swim_t := 0.0
+var _new_staff: Node3D        # new model: a longer bamboo staff that rides on the Staff bone
 
 
 func setup(dir: String) -> void:
@@ -145,12 +148,56 @@ func _setup_new() -> bool:
 		if _ap.has_animation(n):
 			_ap.get_animation(n).loop_mode = Animation.LOOP_NONE
 	_soft_new_materials(_root)
+	_make_new_staff()
 	_body.scale = Vector3.ONE * NEW_SCALE
 	_yaw = deg_to_rad(FACE_YAW)
 	_loop("idle", 1.0)
 	_idle_next = randf_range(FIDGET_MIN, FIDGET_MAX)
 	ok = true
 	return true
+
+
+## The model's own staff is short and mostly hidden behind him from the side view,
+## so the swing barely reads on screen. This lays a longer bamboo staff over it on
+## the same "Staff" bone, so it follows the StaffAttack animation exactly.
+func _make_new_staff() -> void:
+	if _skel == null or _skel.find_bone("Staff") < 0:
+		return
+	var att := BoneAttachment3D.new()
+	att.bone_name = "Staff"
+	_skel.add_child(att)
+	_new_staff = Node3D.new()
+	att.add_child(_new_staff)
+	var dir := Vector3(0.569, -0.817, -0.089).normalized()   # measured from the model's staff
+	var center := Vector3(0.04, -0.073, 0.003)
+	var cyl := CylinderMesh.new()
+	cyl.top_radius = 0.034
+	cyl.bottom_radius = 0.034
+	cyl.height = 1.05
+	cyl.radial_segments = 12
+	var m := StandardMaterial3D.new()
+	m.albedo_color = Color(0.55, 0.8, 0.25)
+	m.diffuse_mode = BaseMaterial3D.DIFFUSE_LAMBERT_WRAP
+	m.roughness = 0.6
+	m.rim_enabled = true
+	m.rim = 0.3
+	cyl.material = m
+	var mesh := MeshInstance3D.new()
+	mesh.mesh = cyl
+	mesh.transform = Transform3D(Basis(Quaternion(Vector3.UP, dir)), center - dir * 0.08)
+	_new_staff.add_child(mesh)
+	var rm := StandardMaterial3D.new()
+	rm.albedo_color = Color(0.95, 0.72, 0.2)
+	for k in 3:   # golden bamboo rings
+		var t := TorusMesh.new()
+		t.inner_radius = 0.032
+		t.outer_radius = 0.048
+		t.material = rm
+		var ring := MeshInstance3D.new()
+		ring.mesh = t
+		ring.position = Vector3(0, -0.4 + k * 0.4, 0)
+		mesh.add_child(ring)
+	_mats.append(m)
 
 
 ## keeps the model's own soft-style materials (and its thin outline), only makes
@@ -290,7 +337,7 @@ func _new_section(game_name: String) -> Array:
 		"jump":
 			return ["Jump", 0.15, 0.8, 1.6]
 		"attack":
-			return ["StaffAttack", 0.0, 0.7, 1.0]
+			return ["StaffAttack", 0.0, 0.7, 0.85]
 		"hurt":
 			return ["Hurt", 0.0, 0.45, 1.0]
 		"ko":
@@ -428,7 +475,7 @@ func _update_new(delta: float, pl: CharacterBody3D, squash: Vector2, water: bool
 	var facing := int(pl.get("facing"))
 	var walk_speed := float(pl.get("walk_speed"))
 	var run_speed := float(pl.get("run_speed"))
-	var still := on_floor and speed <= 0.3 and not water and not _celebrate and not knocked_out
+	var still := on_floor and speed <= 0.3 and not _celebrate and not knocked_out
 
 	# a fidget stops the moment he moves
 	if _once == "fidget" and not still:
@@ -480,7 +527,7 @@ func _update_new(delta: float, pl: CharacterBody3D, squash: Vector2, water: bool
 	elif _once != "fidget":
 		_idle_t = 0.0
 
-	if on_floor and not _was_floor and not knocked_out and _once == "" and speed <= 0.3 and not water:
+	if on_floor and not _was_floor and not knocked_out and _once == "" and speed <= 0.3:
 		_section(["land"], true)
 		_once = "land"
 	if on_floor and not _was_floor and _cur.begins_with("Jump"):
@@ -494,8 +541,20 @@ func _update_new(delta: float, pl: CharacterBody3D, squash: Vector2, water: bool
 		target = 0.0
 	_yaw = lerp_angle(_yaw, target, minf(1.0, delta * TURN_SPEED))
 	_root.rotation.y = _yaw
-	# squash & stretch from the feet
+	# swimming: lean forward into the stroke (more when moving), gentle bob when floating
+	var lean := 0.0
+	var bob := 0.0
+	if water and not on_floor and not knocked_out:
+		_swim_t += delta
+		var k := clampf(speed / maxf(walk_speed, 0.1), 0.0, 1.0)
+		lean = -float(facing) * deg_to_rad(lerpf(18.0, 62.0, k))
+		bob = sin(_swim_t * 3.2) * 0.06
+	_swim_tilt = lerp_angle(_swim_tilt, lean, minf(1.0, delta * 6.0))
+	# squash & stretch from the feet; the lean turns around his middle, not his feet
 	_body.scale = Vector3(squash.x, squash.y, squash.x) * NEW_SCALE
+	_body.rotation.z = _swim_tilt
+	var mid := Vector3(0.0, 1.0, 0.0)
+	_body.position = mid - Basis(Vector3.BACK, _swim_tilt) * mid + Vector3(0.0, bob, 0.0)
 
 
 func _spring(x: float, v: float, target: float, k: float, damp: float, delta: float) -> Vector2:
